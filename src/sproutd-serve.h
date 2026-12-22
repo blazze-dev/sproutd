@@ -27,6 +27,7 @@
 #include "app-ports.h"
 #include "assets-serve.h"
 #include "limit-ranges.h"
+#include "module-abi.h"
 #include "sha256.h"
 #include "sproutd-wrangler.h"
 #include <algorithm>
@@ -297,7 +298,36 @@ struct Scan {
   std::set<std::string> held;  // directories whose files cannot be served as written right now (a bad wrangler file, a malformed secrets.env)
   std::map<std::string, std::string> why_held;  // held directory -> what is wrong (`POST /reload/ID` answers with it)
   bool incomplete = false;  // a target could not be read (not "it is gone"): what the scan did not list is unknown, so nothing is removed on its word
+  std::map<std::string, std::string> held_id;  // held directory -> the app id its files name, when they could be read that far (an app held for its ABI)
 };
+
+// The line for an app whose module was built for another runtime ABI (src/module-abi.h), or "" to serve it. Such an app is held with this
+// reason (named, and an earlier version of it keeps serving) instead of reaching a worker that aborts with status 134 and is started
+// again on each request. The runtime's ABI is read once; a module's again only when its file changes.
+static std::string other_abi_refusal(const Options& o, const Desired& d) {
+  static std::string runtime_dir;
+  static std::vector<std::string> runtime;
+  if (runtime_dir != o.runtime) {
+    runtime_dir = o.runtime;
+    std::string bytes;
+    runtime = read_file(o.runtime + "/module-a.so", bytes) ? moduleabi::abi_strings(bytes) : std::vector<std::string>();
+  }
+  struct Seen { std::string stamp; std::vector<std::string> strings; bool holds_runtime = false; };
+  static std::map<std::string, Seen> seen;  // module path -> what its file held at that stamp
+  auto& e = seen[d.module];
+  const std::string stamp = stamp_of(d.module);
+  if (e.stamp != stamp) {
+    std::string bytes;
+    e = Seen();
+    e.stamp = stamp;
+    if (read_file(d.module, bytes)) {
+      e.strings = moduleabi::abi_strings(bytes);
+      e.holds_runtime = runtime.size() == 1 && moduleabi::holds(bytes, runtime[0]);
+    }
+  }
+  const moduleabi::Check c = moduleabi::compare(e.strings, runtime, e.holds_runtime);
+  return c.verdict == moduleabi::Verdict::other ? moduleabi::refusal(d.id, d.module, c, d.release) : "";
+}
 
 // Every target, now.
 static Scan scan(const Options& o) {
@@ -316,9 +346,10 @@ static Scan scan(const Options& o) {
     Desired d;
     std::string problem;
     bool building = false;
-    if (read_app(dir, wrangler, o.experimental, d, problem, building)) add(std::move(d), dir);
+    // A module built for another runtime ABI is held like a broken file, with the reason (sproutd#200).
+    if (read_app(dir, wrangler, o.experimental, d, problem, building) && (problem = other_abi_refusal(o, d)).empty()) add(std::move(d), dir);
     else if (building) s.building.insert(dir);
-    else { s.problems.push_back(problem); s.held.insert(dir); s.why_held[dir] = problem; }
+    else { s.problems.push_back(problem); s.held.insert(dir); s.why_held[dir] = problem; if (!d.id.empty()) s.held_id[dir] = d.id; }
   };
   for (const std::string& t : o.targets) {
     if (is_file(t)) one(dirname_of(t), t);  // a wrangler file: one app, its directory
@@ -507,7 +538,14 @@ struct Serve {
     return c;
   }
 
+  std::map<std::string, std::string> held_said;  // held directory -> the reason said for it: forgotten once the directory is served again, so a second hold is said again
   void report(const Scan& s) {
+    for (auto it = held_said.begin(); it != held_said.end();) {
+      if (s.held.count(it->first)) { ++it; continue; }
+      reported.erase(it->second);
+      it = held_said.erase(it);
+    }
+    for (const auto& [dir, why] : s.why_held) held_said[dir] = why;
     for (const auto& p : s.problems) if (reported.insert(p).second) say("skipped: " + p);
     for (const auto& [id, d] : s.apps) {
       for (const auto& n : d.alerts) if (reported.insert(id + ": " + n).second) say(id + ": " + n);
@@ -1084,7 +1122,7 @@ struct Serve {
       // Not an app the folder describes now: a folder that is still being built, or one whose files cannot be served as written, answers with what is wrong.
       Scan again = scan(o);
       for (const auto& b : again.building) if (basename_of(b) == id) { respond_json(c.fd, 200, "OK", result_row(id, Outcome{"refused", "no module.so in " + b + " yet (the build has not finished)", ""}, true)); return true; }
-      for (const auto& h : again.held) if (basename_of(h) == id) { respond_json(c.fd, 200, "OK", result_row(id, Outcome{"refused", again.why_held[h], ""}, true)); return true; }
+      for (const auto& h : again.held) if (basename_of(h) == id || (again.held_id.count(h) && again.held_id[h] == id)) { respond_json(c.fd, 200, "OK", result_row(id, Outcome{"refused", again.why_held[h], ""}, true)); return true; }
       respond_json(c.fd, 404, "Not Found", "{\"ok\":false,\"id\":" + jstr(id) + ",\"error\":\"no app with this id in the folders sproutd serve watches\"}");
       return true;
     }
