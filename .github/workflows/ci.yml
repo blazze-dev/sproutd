@@ -250,6 +250,9 @@ jobs:
       # A request body's hold on its app's in-flight count goes back exactly once (src/body-hold.h).
       - name: "C++ test: body hold"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/body-hold-test" test/body-hold-test.cpp && "$RUNNER_TEMP/body-hold-test"
+      # The limit ranges `sproutd serve` and the daemon share (src/limit-ranges.h).
+      - name: "C++ test: limit ranges"
+        run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/limit-ranges-test" test/limit-ranges-test.cpp && "$RUNNER_TEMP/limit-ranges-test"
       # The per-app counters and event rings the frontend reports (src/app-stats.h).
       - name: "C++ test: app stats"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/app-stats-test" test/app-stats-test.cpp && "$RUNNER_TEMP/app-stats-test"
