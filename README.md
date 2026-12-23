@@ -173,11 +173,13 @@ the state directory, the admin API socket and the isolation report.
 
 The folders are watched: a new module hot-deploys. The new version takes over
 between requests, and a module that fails to load leaves the old one serving. A small
-operator API on a local socket gives status, apps, logs, tail and reload:
+operator API on a local socket gives status, apps, stats, logs, tail and reload:
 
 ```
 sproutd status
 sproutd list
+sproutd stats
+sproutd stats --json
 sproutd logs <id>
 sproutd tail <id>
 ```
@@ -199,6 +201,15 @@ MEMORY is the app's proportional set size (PSS) from `/proc/PID/smaps_rollup`, t
 the benchmarks use; PID and MEMORY are empty while the app is asleep. The total adds the launcher, the daemon, the fork
 server and the awake apps. `--verbose` adds each app's version, its own port (`dev.port`) and hostnames and a closing `ok N` line, and `--json`
 prints one JSON document with every field.
+
+`sproutd stats` refreshes a per-app view each second: state, PID, CPU %, worker PSS memory over
+the app's memory limit, request rate, and request-caused wakes in the last 60 seconds, for every app or
+for the apps you name (`sproutd stats api blog`). Request rate and CPU % are the change between two
+reads divided by the time between them, so the first live reading shows `0.0` and `-`. An app that is
+asleep has no PID, CPU or memory. `sproutd stats --no-stream` (or output that is not a terminal,
+including `TERM=dumb`) reads twice, one second apart, prints one snapshot, and exits; `--json` (or
+`--format json`) does the same and prints one JSON document. `-a` and `-w` are accepted and do nothing.
+Stop the live view with Ctrl-C. The columns and the JSON shape are in [docs/operations.md](docs/operations.md).
 
 `sproutd serve -h` lists every option and every wrangler field it reads. Full details are in
 [docs/operations.md](docs/operations.md), section 6.
